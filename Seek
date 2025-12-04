@@ -1,0 +1,239 @@
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local PathfindingService = game:GetService("PathfindingService")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+
+local sound = Instance.new("Sound")
+sound.SoundId = getcustomasset("Seek.mp3")
+sound.Volume = 1
+sound.Parent = Workspace
+sound.Looped = true
+sound:Play()
+
+local function safeBuildTweens(Model, KeyFrameSequence)
+	local frames = {}
+	for _, kf in ipairs(KeyFrameSequence:GetKeyframes()) do
+		table.insert(frames, {Time=kf.Time, Keyframe=kf})
+	end
+	table.sort(frames, function(a,b) return a.Time < b.Time end)
+
+	local tweens, motors, values, keyPoses = {}, {}, {}, {}
+
+	local function GetMotorFromPose(pose)
+		for _,v in ipairs(Model:GetDescendants()) do
+			if v:IsA("Motor6D") and v.Part1 and v.Part0 and v.Part1.Name == pose.Name and v.Part0.Name == pose.Parent.Name then
+				return v
+			end
+		end
+	end
+
+	for i,frame in ipairs(frames) do
+		for _, pose in ipairs(frame.Keyframe:GetDescendants()) do
+			if pose:IsA("Pose") and pose.Weight > 0 then
+				local motor = motors[pose.Name] or GetMotorFromPose(pose)
+				if motor then
+					if not keyPoses[i] then keyPoses[i] = {Time=frame.Time, Poses={}} end
+					if not motors[pose.Name] then motors[pose.Name] = motor end
+					if not values[pose.Name] then
+						local cv = Instance.new("CFrameValue")
+						cv.Value = motor.Transform
+						cv.Parent = motor
+						values[pose.Name] = cv
+					end
+					keyPoses[i].Poses[pose.Name] = {Motor=motor, Pose=pose}
+				end
+			end
+		end
+	end
+
+	if #keyPoses > 1 then
+		local last = {}
+		for i=1,#keyPoses-1 do
+			local k1, k2 = keyPoses[i], keyPoses[i+1]
+			local dur = k2.Time - k1.Time
+			tweens[i] = {Time=dur, Tweens={}}
+			for n,d in pairs(k1.Poses) do last[n]=d end
+			for n,d in pairs(k2.Poses) do
+				local info = TweenInfo.new(
+					math.abs(last[n].Pose:FindFirstAncestorOfClass("Keyframe").Time - k2.Time),
+					Enum.EasingStyle.Linear,
+					Enum.EasingDirection.InOut
+				)
+				tweens[i].Tweens[n] = TweenService:Create(values[n], info, {Value=d.Pose.CFrame})
+			end
+		end
+	end
+
+	return tweens, motors, values
+end
+
+local function playKeyframes(Model, KeyFrameSequence, looped, onFinished)
+	if not (Model and KeyFrameSequence) then return end
+	local tweens, motors, values = safeBuildTweens(Model, KeyFrameSequence)
+	if not tweens then return end
+
+	local stopped = false
+	local hb
+	hb = RunService.Heartbeat:Connect(function()
+		if stopped then hb:Disconnect() return end
+		for n,motor in pairs(motors) do
+			if values[n] and motor then
+				motor.Transform = values[n].Value
+			end
+		end
+	end)
+
+	task.spawn(function()
+		repeat
+			for _, segment in ipairs(tweens) do
+				for _, tw in pairs(segment.Tweens) do tw:Play() end
+				task.wait(segment.Time)
+				if stopped then break end
+			end
+		until stopped or not looped
+		stopped = true
+		if onFinished then onFinished() end
+	end)
+
+	return function() stopped = true end
+end
+
+local rig = game:GetObjects("rbxassetid://13091430754")[1]
+rig.Parent = workspace
+rig:PivotTo(character:GetPivot() * CFrame.new(0, 0, -20)) -- spawn 20 studs behind
+local npcHumanoid = rig:FindFirstChildOfClass("Humanoid") or Instance.new("Humanoid", rig)
+local root = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChild("Root") or rig:FindFirstChild("root")
+rig.PrimaryPart = root
+npcHumanoid.WalkSpeed = 27
+
+local animPack = game:GetObjects("rbxassetid://12599460046")[1]
+local animFolder = animPack.Seek:FindFirstChild("AnimSaves")
+local emerge = animFolder.emerge:Clone()
+local runAnim = animFolder.run:Clone()
+animPack:Destroy()
+
+local sprintPack = game:GetObjects("rbxassetid://12110858084")[1]
+local sprintFolder = sprintPack:FindFirstChild("AnimSaves")
+local sprintAnim = sprintFolder and sprintFolder:FindFirstChild("Sprint Free")
+if sprintAnim then sprintAnim = sprintAnim:Clone() end
+sprintPack:Destroy()
+
+local damage = 10000
+local targetPlayer = player
+local attacking = false
+
+for _, part in ipairs(rig:GetDescendants()) do
+	if part:IsA("BasePart") then
+		part.Touched:Connect(function(hit)
+			if attacking then return end
+			if targetPlayer and hit.Parent == targetPlayer.Character and hit.Parent:FindFirstChild("Humanoid") then
+				attacking = true
+				hit.Parent.Humanoid:TakeDamage(damage)
+				task.delay(0.5, function() attacking = false end)
+			end
+		end)
+	end
+end
+
+local function startChasing()
+	-- noclip loop (disables collisions)
+	RunService.Stepped:Connect(function()
+		for _, part in ipairs(npc:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end)
+
+	task.spawn(function()
+		while task.wait(recalcInterval) do
+			if not targetPlayer or not targetPlayer.Character then continue end
+			local targetRoot = targetPlayer.Character:FindFirstChild("HumanoidRootPart") or targetPlayer.Character:FindFirstChild("Root")
+			if not targetRoot then continue end
+
+			-- always move directly toward player
+			npcHumanoid.WalkToPoint = targetRoot.Position
+			npcHumanoid.WalkSpeed = 26
+		end
+	end)
+end
+
+local cam = Workspace.CurrentCamera
+local originalCameraSubject = cam.CameraSubject
+local originalCameraType = cam.CameraType
+
+if emerge then
+	playKeyframes(rig, emerge, false, function()
+		if runAnim then playKeyframes(rig, runAnim, true) end
+		startChasing()
+	end)
+
+	local head = rig:FindFirstChild("Head")
+	if head then
+		cam.CameraType = Enum.CameraType.Scriptable
+		local connection
+		local startTime = tick()
+		connection = RunService.RenderStepped:Connect(function()
+			if tick() - startTime < 10 then
+				cam.CFrame = CFrame.new(head.Position + head.CFrame.LookVector * 5, head.Position)
+			else
+				connection:Disconnect()
+				cam.CameraType = originalCameraType
+				cam.CameraSubject = originalCameraSubject
+			end
+		end)
+	end
+end
+
+local PlayerGui = player:WaitForChild("PlayerGui")
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SprintUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = PlayerGui
+
+local sprintButton = Instance.new("ImageButton")
+sprintButton.Size = UDim2.new(0, 120, 0, 120) -- bigger button
+sprintButton.Position = UDim2.new(1, -180, 1, -160) -- more separated
+sprintButton.AnchorPoint = Vector2.new(0,0)
+sprintButton.BackgroundTransparency = 1
+sprintButton.Image = "rbxassetid://111292680671790"
+sprintButton.Parent = screenGui
+
+local isSprinting = false
+local defaultSpeed = 16
+local sprintSpeed = 26
+local sprintStopper
+
+local function toggleSprint()
+	isSprinting = not isSprinting
+	if isSprinting then
+		humanoid.WalkSpeed = sprintSpeed
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+		if animator then animator.Parent = nil end
+		if sprintAnim then
+			sprintStopper = playKeyframes(character, sprintAnim, true)
+		end
+	else
+		humanoid.WalkSpeed = defaultSpeed
+		if sprintStopper then sprintStopper() end
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+		if not animator then
+			local newAnim = Instance.new("Animator")
+			newAnim.Parent = humanoid
+		end
+	end
+end
+
+sprintButton.MouseButton1Click:Connect(toggleSprint)
+
+humanoid.Died:Connect(function()
+	if rig then rig:Destroy() end
+	if screenGui then screenGui:Destroy() end
+	if sound then sound:Destroy() end
+end)
