@@ -1,4 +1,3 @@
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -8,65 +7,61 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
 local humanoid = character:WaitForChild("Humanoid")
+local rootPart = character:WaitForChild("HumanoidRootPart")
 
 local sound = Instance.new("Sound")
 sound.SoundId = getcustomasset("Seek.mp3")
 sound.Volume = 1
-sound.Parent = Workspace
 sound.Looped = true
+sound.Parent = Workspace
 sound:Play()
 
 local function safeBuildTweens(Model, KeyFrameSequence)
 	local frames = {}
 	for _, kf in ipairs(KeyFrameSequence:GetKeyframes()) do
-		table.insert(frames, {Time=kf.Time, Keyframe=kf})
+		table.insert(frames, {Time = kf.Time, Keyframe = kf})
 	end
 	table.sort(frames, function(a,b) return a.Time < b.Time end)
 
-	local tweens, motors, values, keyPoses = {}, {}, {}, {}
+	local tweens, motors, values = {}, {}, {}
 
-	local function GetMotorFromPose(pose)
-		for _,v in ipairs(Model:GetDescendants()) do
-			if v:IsA("Motor6D") and v.Part1 and v.Part0 and v.Part1.Name == pose.Name and v.Part0.Name == pose.Parent.Name then
+	local function GetMotor(pose)
+		for _, v in ipairs(Model:GetDescendants()) do
+			if v:IsA("Motor6D") and v.Part0 and v.Part1 and v.Part1.Name == pose.Name and v.Part0.Name == pose.Parent.Name then
 				return v
 			end
 		end
 	end
 
-	for i,frame in ipairs(frames) do
+	local keyframes = {}
+	for i, frame in ipairs(frames) do
+		keyframes[i] = {Time = frame.Time, Poses = {}}
 		for _, pose in ipairs(frame.Keyframe:GetDescendants()) do
 			if pose:IsA("Pose") and pose.Weight > 0 then
-				local motor = motors[pose.Name] or GetMotorFromPose(pose)
+				local motor = motors[pose.Name] or GetMotor(pose)
 				if motor then
-					if not keyPoses[i] then keyPoses[i] = {Time=frame.Time, Poses={}} end
-					if not motors[pose.Name] then motors[pose.Name] = motor end
-					if not values[pose.Name] then
-						local cv = Instance.new("CFrameValue")
-						cv.Value = motor.Transform
-						cv.Parent = motor
-						values[pose.Name] = cv
-					end
-					keyPoses[i].Poses[pose.Name] = {Motor=motor, Pose=pose}
+					motors[pose.Name] = motor
+					values[pose.Name] = values[pose.Name] or Instance.new("CFrameValue", motor)
+					values[pose.Name].Value = motor.Transform
+					keyframes[i].Poses[pose.Name] = pose.CFrame
 				end
 			end
 		end
 	end
 
-	if #keyPoses > 1 then
-		local last = {}
-		for i=1,#keyPoses-1 do
-			local k1, k2 = keyPoses[i], keyPoses[i+1]
+	if #keyframes > 1 then
+		for i = 1, #keyframes-1 do
+			local k1 = keyframes[i]
+			local k2 = keyframes[i+1]
 			local dur = k2.Time - k1.Time
-			tweens[i] = {Time=dur, Tweens={}}
-			for n,d in pairs(k1.Poses) do last[n]=d end
-			for n,d in pairs(k2.Poses) do
-				local info = TweenInfo.new(
-					math.abs(last[n].Pose:FindFirstAncestorOfClass("Keyframe").Time - k2.Time),
-					Enum.EasingStyle.Linear,
-					Enum.EasingDirection.InOut
-				)
-				tweens[i].Tweens[n] = TweenService:Create(values[n], info, {Value=d.Pose.CFrame})
+			if dur <= 0 then continue end
+			local segment = {Time = dur, Tweens = {}}
+			for name, cf in pairs(k2.Poses) do
+				if values[name] then
+					segment.Tweens[name] = TweenService:Create(values[name], TweenInfo.new(dur, Enum.EasingStyle.Linear), {Value = cf})
+				end
 			end
+			table.insert(tweens, segment)
 		end
 	end
 
@@ -74,166 +69,128 @@ local function safeBuildTweens(Model, KeyFrameSequence)
 end
 
 local function playKeyframes(Model, KeyFrameSequence, looped, onFinished)
-	if not (Model and KeyFrameSequence) then return end
-	local tweens, motors, values = safeBuildTweens(Model, KeyFrameSequence)
-	if not tweens then return end
+	if not Model or not KeyFrameSequence then return function() end end
 
+	local tweens, motors, values = safeBuildTweens(Model, KeyFrameSequence)
+	if #tweens == 0 then if onFinished then onFinished() end return function() end end
+
+	local heartbeatConn
 	local stopped = false
-	local hb
-	hb = RunService.Heartbeat:Connect(function()
-		if stopped then hb:Disconnect() return end
-		for n,motor in pairs(motors) do
-			if values[n] and motor then
-				motor.Transform = values[n].Value
-			end
+
+	heartbeatConn = RunService.Heartbeat:Connect(function()
+		if stopped then heartbeatConn:Disconnect() return end
+		for name, motor in pairs(motors) do
+			local val = values[name]
+			if val then motor.Transform = val.Value end
 		end
 	end)
 
 	task.spawn(function()
 		repeat
-			for _, segment in ipairs(tweens) do
-				for _, tw in pairs(segment.Tweens) do tw:Play() end
-				task.wait(segment.Time)
+			for _, seg in ipairs(tweens) do
 				if stopped then break end
+				for _, tw in pairs(seg.Tweens) do tw:Play() end
+				task.wait(seg.Time)
 			end
 		until stopped or not looped
+
 		stopped = true
+		if heartbeatConn then heartbeatConn:Disconnect() end
 		if onFinished then onFinished() end
 	end)
 
-	return function() stopped = true end
+	return function()
+		stopped = true
+	end
 end
 
 local rig = game:GetObjects("rbxassetid://13091430754")[1]
-rig.Parent = workspace
-rig:PivotTo(character:GetPivot() * CFrame.new(0, 0, -20)) -- spawn 20 studs behind
+rig.Parent = Workspace
+rig:PivotTo(character:GetPivot() * CFrame.new(0, 0, -20))
+local npcRoot = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChildWhichIsA("BasePart")
+rig.PrimaryPart = npcRoot
 local npcHumanoid = rig:FindFirstChildOfClass("Humanoid") or Instance.new("Humanoid", rig)
-local root = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChild("Root") or rig:FindFirstChild("root")
-rig.PrimaryPart = root
 npcHumanoid.WalkSpeed = 27
+for _, p in ipairs(rig:GetDescendants()) do
+	if p:IsA("BasePart") then p.CanCollide = false end
+end
 
 local animPack = game:GetObjects("rbxassetid://12599460046")[1]
-local animFolder = animPack.Seek:FindFirstChild("AnimSaves")
-local emerge = animFolder.emerge:Clone()
-local runAnim = animFolder.run:Clone()
+local animFolder = animPack:FindFirstChild("Seek") and animPack.Seek:FindFirstChild("AnimSaves")
+local emerge = animFolder and animFolder.emerge and animFolder.emerge:Clone()
+local runAnim = animFolder and animFolder.run and animFolder.run:Clone()
 animPack:Destroy()
 
 local sprintPack = game:GetObjects("rbxassetid://12110858084")[1]
-local sprintFolder = sprintPack:FindFirstChild("AnimSaves")
-local sprintAnim = sprintFolder and sprintFolder:FindFirstChild("Sprint Free")
+local sprintAnim = sprintPack:FindFirstChild("AnimSaves") and sprintPack.AnimSaves:FindFirstChild("Sprint Free")
 if sprintAnim then sprintAnim = sprintAnim:Clone() end
 sprintPack:Destroy()
 
-local damage = 10000
-local targetPlayer = player
 local attacking = false
-
 for _, part in ipairs(rig:GetDescendants()) do
 	if part:IsA("BasePart") then
 		part.Touched:Connect(function(hit)
 			if attacking then return end
-			if targetPlayer and hit.Parent == targetPlayer.Character and hit.Parent:FindFirstChild("Humanoid") then
+			local hum = hit.Parent and hit.Parent:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Parent == character then
 				attacking = true
-				hit.Parent.Humanoid:TakeDamage(damage)
+				hum:TakeDamage(10000)
 				task.delay(0.5, function() attacking = false end)
 			end
 		end)
 	end
 end
 
+local cam = Workspace.CurrentCamera
+local oldType = cam.CameraType
+local oldSubject = cam.CameraSubject
+local head = rig:FindFirstChild("Head")
+
 local function startChasing()
-	-- noclip loop (disables collisions)
-	RunService.Stepped:Connect(function()
-		for _, part in ipairs(npc:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.CanCollide = false
-			end
-		end
-	end)
-
 	task.spawn(function()
-		while task.wait(recalcInterval) do
-			if not targetPlayer or not targetPlayer.Character then continue end
-			local targetRoot = targetPlayer.Character:FindFirstChild("HumanoidRootPart") or targetPlayer.Character:FindFirstChild("Root")
-			if not targetRoot then continue end
-
-			-- always move directly toward player
-			npcHumanoid.WalkToPoint = targetRoot.Position
-			npcHumanoid.WalkSpeed = 26
+		while rig.Parent and character.Parent do
+			if not rootPart then task.wait(0.5) continue end
+			local goal = rootPart.Position
+			local dist = (npcRoot.Position - goal).Magnitude
+			if dist < 5 then
+				npcHumanoid:MoveTo(npcRoot.Position)
+			else
+				local path = PathfindingService:CreatePath({AgentRadius = 3, AgentHeight = 6, AgentCanJump = true})
+				path:ComputeAsync(npcRoot.Position, goal)
+				if path.Status == Enum.PathStatus.Success then
+					for _, wp in ipairs(path:GetWaypoints()) do
+						if not rig.Parent then break end
+						npcHumanoid:MoveTo(wp.Position)
+						npcHumanoid.MoveToFinished:Wait()
+					end
+				end
+			end
+			task.wait(0.15)
 		end
 	end)
 end
 
-local cam = Workspace.CurrentCamera
-local originalCameraSubject = cam.CameraSubject
-local originalCameraType = cam.CameraType
+if emerge and head then
+	cam.CameraType = Enum.CameraType.Scriptable
+	local camConn
+	camConn = RunService.RenderStepped:Connect(function()
+		cam.CFrame = CFrame.new(head.Position + head.CFrame.LookVector * 6, head.Position)
+	end)
 
-if emerge then
-	playKeyframes(rig, emerge, false, function()
+	local stopAnim = playKeyframes(rig, emerge, false, function()
+		cam.CameraType = oldType
+		cam.CameraSubject = oldSubject
+		if camConn then camConn:Disconnect() end
 		if runAnim then playKeyframes(rig, runAnim, true) end
 		startChasing()
 	end)
-
-	local head = rig:FindFirstChild("Head")
-	if head then
-		cam.CameraType = Enum.CameraType.Scriptable
-		local connection
-		local startTime = tick()
-		connection = RunService.RenderStepped:Connect(function()
-			if tick() - startTime < 10 then
-				cam.CFrame = CFrame.new(head.Position + head.CFrame.LookVector * 5, head.Position)
-			else
-				connection:Disconnect()
-				cam.CameraType = originalCameraType
-				cam.CameraSubject = originalCameraSubject
-			end
-		end)
-	end
+else
+	startChasing()
 end
 
-local PlayerGui = player:WaitForChild("PlayerGui")
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "SprintUI"
-screenGui.ResetOnSpawn = false
-screenGui.Parent = PlayerGui
-
-local sprintButton = Instance.new("ImageButton")
-sprintButton.Size = UDim2.new(0, 120, 0, 120) -- bigger button
-sprintButton.Position = UDim2.new(1, -180, 1, -160) -- more separated
-sprintButton.AnchorPoint = Vector2.new(0,0)
-sprintButton.BackgroundTransparency = 1
-sprintButton.Image = "rbxassetid://111292680671790"
-sprintButton.Parent = screenGui
-
-local isSprinting = false
-local defaultSpeed = 16
-local sprintSpeed = 26
-local sprintStopper
-
-local function toggleSprint()
-	isSprinting = not isSprinting
-	if isSprinting then
-		humanoid.WalkSpeed = sprintSpeed
-		local animator = humanoid:FindFirstChildOfClass("Animator")
-		if animator then animator.Parent = nil end
-		if sprintAnim then
-			sprintStopper = playKeyframes(character, sprintAnim, true)
-		end
-	else
-		humanoid.WalkSpeed = defaultSpeed
-		if sprintStopper then sprintStopper() end
-		local animator = humanoid:FindFirstChildOfClass("Animator")
-		if not animator then
-			local newAnim = Instance.new("Animator")
-			newAnim.Parent = humanoid
-		end
-	end
-end
-
-sprintButton.MouseButton1Click:Connect(toggleSprint)
+local currentStopper
 
 humanoid.Died:Connect(function()
-	if rig then rig:Destroy() end
-	if screenGui then screenGui:Destroy() end
-	if sound then sound:Destroy() end
+	if rig and rig.Parent then rig:Destroy() end
+	if sound and sound.Parent then sound:Destroy() end
 end)
