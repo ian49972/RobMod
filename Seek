@@ -149,7 +149,7 @@ local head = rig:FindFirstChild("Head")
 local function startChasing()
 	task.spawn(function()
 		while rig.Parent and character.Parent do
-			if not rootPart then task.wait(0.5) continue end
+			if not rootPart then task.wait() continue end
 			local goal = rootPart.Position
 			local dist = (npcRoot.Position - goal).Magnitude
 			if dist < 5 then
@@ -165,7 +165,7 @@ local function startChasing()
 					end
 				end
 			end
-			task.wait(0.15)
+			task.wait()
 		end
 	end)
 end
