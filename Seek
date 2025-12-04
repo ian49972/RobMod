@@ -110,7 +110,7 @@ rig:PivotTo(character:GetPivot() * CFrame.new(0, 0, -20))
 local npcRoot = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChildWhichIsA("BasePart")
 rig.PrimaryPart = npcRoot
 local npcHumanoid = rig:FindFirstChildOfClass("Humanoid") or Instance.new("Humanoid", rig)
-npcHumanoid.WalkSpeed = 27
+npcHumanoid.WalkSpeed = 40
 for _, p in ipairs(rig:GetDescendants()) do
 	if p:IsA("BasePart") then p.CanCollide = false end
 end
