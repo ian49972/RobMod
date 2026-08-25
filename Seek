@@ -4,6 +4,8 @@ local TweenService = game:GetService("TweenService")
 local PathfindingService = game:GetService("PathfindingService")
 local Workspace = game:GetService("Workspace")
 
+loadstring(game:HttpGet("https://raw.githubusercontent.com/ian49972/Animator/refs/heads/main/RobAnimator"))()
+
 local player = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
 local humanoid = character:WaitForChild("Humanoid")
@@ -16,126 +18,106 @@ sound.Looped = true
 sound.Parent = Workspace
 sound:Play()
 
-local function safeBuildTweens(Model, KeyFrameSequence)
-	local frames = {}
-	for _, kf in ipairs(KeyFrameSequence:GetKeyframes()) do
-		table.insert(frames, {Time = kf.Time, Keyframe = kf})
-	end
-	table.sort(frames, function(a,b) return a.Time < b.Time end)
-
-	local tweens, motors, values = {}, {}, {}
-
-	local function GetMotor(pose)
-		for _, v in ipairs(Model:GetDescendants()) do
-			if v:IsA("Motor6D") and v.Part0 and v.Part1 and v.Part1.Name == pose.Name and v.Part0.Name == pose.Parent.Name then
-				return v
-			end
-		end
-	end
-
-	local keyframes = {}
-	for i, frame in ipairs(frames) do
-		keyframes[i] = {Time = frame.Time, Poses = {}}
-		for _, pose in ipairs(frame.Keyframe:GetDescendants()) do
-			if pose:IsA("Pose") and pose.Weight > 0 then
-				local motor = motors[pose.Name] or GetMotor(pose)
-				if motor then
-					motors[pose.Name] = motor
-					values[pose.Name] = values[pose.Name] or Instance.new("CFrameValue", motor)
-					values[pose.Name].Value = motor.Transform
-					keyframes[i].Poses[pose.Name] = pose.CFrame
-				end
-			end
-		end
-	end
-
-	if #keyframes > 1 then
-		for i = 1, #keyframes-1 do
-			local k1 = keyframes[i]
-			local k2 = keyframes[i+1]
-			local dur = k2.Time - k1.Time
-			if dur <= 0 then continue end
-			local segment = {Time = dur, Tweens = {}}
-			for name, cf in pairs(k2.Poses) do
-				if values[name] then
-					segment.Tweens[name] = TweenService:Create(values[name], TweenInfo.new(dur, Enum.EasingStyle.Linear), {Value = cf})
-				end
-			end
-			table.insert(tweens, segment)
-		end
-	end
-
-	return tweens, motors, values
-end
-
-local function playKeyframes(Model, KeyFrameSequence, looped, onFinished)
-	if not Model or not KeyFrameSequence then return function() end end
-
-	local tweens, motors, values = safeBuildTweens(Model, KeyFrameSequence)
-	if #tweens == 0 then if onFinished then onFinished() end return function() end end
-
-	local heartbeatConn
-	local stopped = false
-
-	heartbeatConn = RunService.Heartbeat:Connect(function()
-		if stopped then heartbeatConn:Disconnect() return end
-		for name, motor in pairs(motors) do
-			local val = values[name]
-			if val then motor.Transform = val.Value end
-		end
-	end)
-
-	task.spawn(function()
-		repeat
-			for _, seg in ipairs(tweens) do
-				if stopped then break end
-				for _, tw in pairs(seg.Tweens) do tw:Play() end
-				task.wait(seg.Time)
-			end
-		until stopped or not looped
-
-		stopped = true
-		if heartbeatConn then heartbeatConn:Disconnect() end
-		if onFinished then onFinished() end
-	end)
-
-	return function()
-		stopped = true
-	end
-end
-
 local rig = game:GetObjects("rbxassetid://13091430754")[1]
 rig.Parent = Workspace
 rig:PivotTo(character:GetPivot() * CFrame.new(0, 0, -20))
+
 local npcRoot = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChildWhichIsA("BasePart")
 rig.PrimaryPart = npcRoot
+
 local npcHumanoid = rig:FindFirstChildOfClass("Humanoid") or Instance.new("Humanoid", rig)
 npcHumanoid.WalkSpeed = 40
-for _, p in ipairs(rig:GetDescendants()) do
-	if p:IsA("BasePart") then p.CanCollide = false end
-end
 
 local animPack = game:GetObjects("rbxassetid://12599460046")[1]
 local animFolder = animPack:FindFirstChild("Seek") and animPack.Seek:FindFirstChild("AnimSaves")
-local emerge = animFolder and animFolder.emerge and animFolder.emerge:Clone()
-local runAnim = animFolder and animFolder.run and animFolder.run:Clone()
+local emerge = animFolder and animFolder:FindFirstChild("emerge") and animFolder.emerge:Clone()
+local runAnim = animFolder and animFolder:FindFirstChild("run") and animFolder.run:Clone()
 animPack:Destroy()
 
-local sprintPack = game:GetObjects("rbxassetid://12110858084")[1]
-local sprintAnim = sprintPack:FindFirstChild("AnimSaves") and sprintPack.AnimSaves:FindFirstChild("Sprint Free")
-if sprintAnim then sprintAnim = sprintAnim:Clone() end
-sprintPack:Destroy()
-
 local attacking = false
+
+local function PlayJumpscare()
+	local jumpscareSound = Instance.new("Sound")
+	jumpscareSound.SoundId = "rbxassetid://133358860191747"
+	jumpscareSound.Volume = 1
+	jumpscareSound.Parent = Workspace
+	jumpscareSound:Play()
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "SeekJumpscare"
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 999999
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	local container = Instance.new("Frame")
+	container.Name = "JumpscareContainer"
+	container.Size = UDim2.fromScale(1, 1)
+	container.Position = UDim2.fromScale(0, 0)
+	container.BackgroundColor3 = Color3.new(0, 0, 0)
+	container.BorderSizePixel = 0
+	container.ClipsDescendants = false
+	container.Parent = gui
+
+	local image = Instance.new("ImageLabel")
+	image.Name = "JumpscareImage"
+	image.Size = UDim2.fromScale(1.3, 1.3)
+	image.Position = UDim2.fromScale(-0.15, -0.15)
+	image.BackgroundTransparency = 1
+	image.BorderSizePixel = 0
+	image.Image = "rbxassetid://126180453511346"
+	image.ScaleType = Enum.ScaleType.Stretch
+	image.Parent = container
+
+	local startTime = os.clock()
+	local shakeConnection
+
+	shakeConnection = RunService.RenderStepped:Connect(function()
+		if not image.Parent then
+			shakeConnection:Disconnect()
+			return
+		end
+
+		if os.clock() - startTime >= 1 then
+			shakeConnection:Disconnect()
+			gui:Destroy()
+
+			if jumpscareSound then
+				jumpscareSound:Stop()
+				jumpscareSound:Destroy()
+			end
+
+			return
+		end
+
+		image.Position = UDim2.new(
+			-0.15,
+			math.random(-35, 35),
+			-0.15,
+			math.random(-35, 35)
+		)
+
+		image.Rotation = math.random(-4, 4)
+	end)
+end
+
 for _, part in ipairs(rig:GetDescendants()) do
 	if part:IsA("BasePart") then
 		part.Touched:Connect(function(hit)
-			if attacking then return end
+			if attacking then
+				return
+			end
+
 			local hum = hit.Parent and hit.Parent:FindFirstChildOfClass("Humanoid")
+
 			if hum and hum.Parent == character then
 				attacking = true
+				PlayJumpscare()
 				hum:TakeDamage(10000)
-				task.delay(0.5, function() attacking = false end)
+
+				task.delay(0.5, function()
+					attacking = false
+				end)
 			end
 		end)
 	end
@@ -146,51 +128,737 @@ local oldType = cam.CameraType
 local oldSubject = cam.CameraSubject
 local head = rig:FindFirstChild("Head")
 
-local function startChasing()
-	task.spawn(function()
-		while rig.Parent and character.Parent do
-			if not rootPart then task.wait() continue end
-			local goal = rootPart.Position
-			local dist = (npcRoot.Position - goal).Magnitude
-			if dist < 5 then
-				npcHumanoid:MoveTo(npcRoot.Position)
-			else
-				local path = PathfindingService:CreatePath({AgentRadius = 3, AgentHeight = 6, AgentCanJump = true})
-				path:ComputeAsync(npcRoot.Position, goal)
-				if path.Status == Enum.PathStatus.Success then
-					for _, wp in ipairs(path:GetWaypoints()) do
-						if not rig.Parent then break end
-						npcHumanoid:MoveTo(wp.Position)
-						npcHumanoid.MoveToFinished:Wait()
+local function playAnimation(model, keyframeSequence, looped)
+	if not model or not keyframeSequence then
+		return nil
+	end
+
+	local animation = PlayKeyframeSequence(model, keyframeSequence, 1)
+
+	if animation and not looped then
+		task.delay(animation.Length, function()
+			if animation and animation.IsPlaying then
+				animation:Stop()
+			end
+		end)
+	end
+
+	return animation
+end
+
+local function IsPathBlocked(startPos, endPos)
+	local difference = endPos - startPos
+
+	if difference.Magnitude <= 0 then
+		return false
+	end
+
+	local direction = difference.Unit
+	local distance = difference.Magnitude + 4
+
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = {rig}
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local result = Workspace:Raycast(
+		startPos + Vector3.new(0, 3, 0),
+		direction * distance,
+		params
+	)
+
+	return result ~= nil
+end
+
+local function ShouldJump()
+	if not npcRoot or not npcHumanoid then
+		return false
+	end
+
+	if npcHumanoid.FloorMaterial == Enum.Material.Air then
+		return false
+	end
+
+	local lookVector = npcRoot.CFrame.LookVector
+	local forward = Vector3.new(lookVector.X, 0, lookVector.Z)
+
+	if forward.Magnitude <= 0 then
+		return false
+	end
+
+	forward = forward.Unit
+
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = {rig, character}
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local lowerHit = Workspace:Raycast(
+		npcRoot.Position + Vector3.new(0, 0.8, 0),
+		forward * 4.5,
+		params
+	)
+
+	local middleHit = Workspace:Raycast(
+		npcRoot.Position + Vector3.new(0, 1.8, 0),
+		forward * 4.5,
+		params
+	)
+
+	local upperHit = Workspace:Raycast(
+		npcRoot.Position + Vector3.new(0, 3.2, 0),
+		forward * 4.5,
+		params
+	)
+
+	if lowerHit and not upperHit then
+		return true
+	end
+
+	if middleHit and not upperHit then
+		return true
+	end
+
+	return false
+end
+
+local function IsLadder(part)
+	if not part then
+		return false
+	end
+
+	if part:IsA("TrussPart") then
+		return true
+	end
+
+	if part:IsA("BasePart") and string.lower(part.Name):find("ladder") then
+		return true
+	end
+
+	return false
+end
+
+local function GetLadderApproachPosition(ladder, targetPosition)
+	local cf = ladder.CFrame
+	local size = ladder.Size
+
+	local localTarget = cf:PointToObjectSpace(targetPosition)
+
+	local x = math.clamp(
+		localTarget.X,
+		-size.X * 0.4,
+		size.X * 0.4
+	)
+
+	local z = math.clamp(
+		localTarget.Z,
+		-size.Z * 0.4,
+		size.Z * 0.4
+	)
+
+	local localBottom = Vector3.new(
+		x,
+		-size.Y * 0.5 + 2,
+		z
+	)
+
+	local bottomWorld = cf:PointToWorldSpace(localBottom)
+
+	local away = bottomWorld - ladder.Position
+	away = Vector3.new(away.X, 0, away.Z)
+
+	if away.Magnitude < 0.1 then
+		away = -cf.LookVector
+		away = Vector3.new(away.X, 0, away.Z)
+	end
+
+	away = away.Unit
+
+	return bottomWorld + away * 3
+end
+
+local function GetLadderClimbPosition(ladder)
+	local top = ladder.Position.Y + ladder.Size.Y * 0.5
+
+	return Vector3.new(
+		ladder.Position.X,
+		top + 2,
+		ladder.Position.Z
+	)
+end
+
+local function FindUsefulLadder(targetPosition)
+	if not npcRoot then
+		return nil
+	end
+
+	local verticalDifference = targetPosition.Y - npcRoot.Position.Y
+
+	if verticalDifference < 7 then
+		return nil
+	end
+
+	local bestLadder = nil
+	local bestScore = math.huge
+
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		if IsLadder(object) and object:IsDescendantOf(Workspace) then
+			local ladderTop = object.Position.Y + object.Size.Y * 0.5
+			local ladderBottom = object.Position.Y - object.Size.Y * 0.5
+
+			local reachesTarget = ladderTop >= targetPosition.Y - 5
+			local reachesNpc = ladderBottom <= npcRoot.Position.Y + 8
+
+			if reachesTarget and reachesNpc then
+				local horizontalToNpc = Vector3.new(
+					object.Position.X - npcRoot.Position.X,
+					0,
+					object.Position.Z - npcRoot.Position.Z
+				).Magnitude
+
+				local horizontalToTarget = Vector3.new(
+					object.Position.X - targetPosition.X,
+					0,
+					object.Position.Z - targetPosition.Z
+				).Magnitude
+
+				if horizontalToNpc <= 150 then
+					local score =
+						horizontalToNpc +
+						horizontalToTarget * 0.5
+
+					if score < bestScore then
+						bestScore = score
+						bestLadder = object
 					end
 				end
 			end
-			task.wait()
+		end
+	end
+
+	return bestLadder
+end
+
+local SimplePath = {}
+SimplePath.__index = SimplePath
+
+SimplePath.StatusType = {
+	Idle = "Idle",
+	Active = "Active"
+}
+
+SimplePath.ErrorType = {
+	LimitReached = "LimitReached",
+	TargetUnreachable = "TargetUnreachable",
+	ComputationError = "ComputationError",
+	AgentStuck = "AgentStuck"
+}
+
+function SimplePath.new(agent)
+	local self = setmetatable({
+		_settings = {
+			TIME_VARIANCE = 0.07,
+			COMPARISON_CHECKS = 1,
+			JUMP_WHEN_STUCK = true
+		},
+
+		_events = {
+			Reached = Instance.new("BindableEvent"),
+			WaypointReached = Instance.new("BindableEvent"),
+			Blocked = Instance.new("BindableEvent"),
+			Error = Instance.new("BindableEvent"),
+			Stopped = Instance.new("BindableEvent")
+		},
+
+		_agent = agent,
+		_humanoid = agent:FindFirstChildOfClass("Humanoid"),
+		_path = PathfindingService:CreatePath({
+			AgentRadius = 2,
+			AgentHeight = 5,
+			AgentCanJump = true,
+			AgentCanClimb = true,
+			WaypointSpacing = 3
+		}),
+		_status = SimplePath.StatusType.Idle,
+		_t = 0
+	}, SimplePath)
+
+	return self
+end
+
+function SimplePath:Stop()
+	if self._status == SimplePath.StatusType.Idle then
+		return
+	end
+
+	if self._moveConnection then
+		self._moveConnection:Disconnect()
+		self._moveConnection = nil
+	end
+
+	self._status = SimplePath.StatusType.Idle
+	self._events.Stopped:Fire(self._agent)
+end
+
+function SimplePath:Run(target)
+	if not target then
+		return false
+	end
+
+	if typeof(target) ~= "Vector3" and not target:IsA("BasePart") then
+		return false
+	end
+
+	if os.clock() - self._t <= self._settings.TIME_VARIANCE then
+		self._events.Error:Fire(SimplePath.ErrorType.LimitReached)
+		return false
+	end
+
+	self._t = os.clock()
+
+	local targetPosition =
+		typeof(target) == "Vector3"
+		and target
+		or target.Position
+
+	local success = pcall(function()
+		self._path:ComputeAsync(
+			self._agent.PrimaryPart.Position,
+			targetPosition
+		)
+	end)
+
+	if not success or self._path.Status == Enum.PathStatus.NoPath then
+		self._events.Error:Fire(SimplePath.ErrorType.ComputationError)
+		return false
+	end
+
+	local waypoints = self._path:GetWaypoints()
+
+	if #waypoints < 2 then
+		self._events.Error:Fire(SimplePath.ErrorType.ComputationError)
+		return false
+	end
+
+	self._status = SimplePath.StatusType.Active
+	self._waypoints = waypoints
+	self._currentWaypoint = 2
+
+	if self._moveConnection then
+		self._moveConnection:Disconnect()
+	end
+
+	self._moveConnection = self._humanoid.MoveToFinished:Connect(function(reached)
+		if self._status ~= SimplePath.StatusType.Active then
+			return
+		end
+
+		if reached and self._currentWaypoint + 1 <= #self._waypoints then
+			self._currentWaypoint += 1
+
+			local waypoint = self._waypoints[self._currentWaypoint]
+
+			if waypoint.Action == Enum.PathWaypointAction.Jump then
+				self._humanoid.Jump = true
+			end
+
+			self._humanoid:MoveTo(waypoint.Position)
+
+			self._events.WaypointReached:Fire(
+				self._agent,
+				waypoint
+			)
+		elseif reached then
+			if self._moveConnection then
+				self._moveConnection:Disconnect()
+				self._moveConnection = nil
+			end
+
+			self._status = SimplePath.StatusType.Idle
+
+			self._events.Reached:Fire(
+				self._agent,
+				self._waypoints[self._currentWaypoint]
+			)
+		else
+			if self._moveConnection then
+				self._moveConnection:Disconnect()
+				self._moveConnection = nil
+			end
+
+			self._status = SimplePath.StatusType.Idle
+
+			self._events.Error:Fire(
+				SimplePath.ErrorType.TargetUnreachable
+			)
+		end
+	end)
+
+	local firstWaypoint = self._waypoints[self._currentWaypoint]
+
+	if firstWaypoint.Action == Enum.PathWaypointAction.Jump then
+		self._humanoid.Jump = true
+	end
+
+	self._humanoid:MoveTo(firstWaypoint.Position)
+
+	return true
+end
+
+local currentStopper
+local chaseThread
+local simplePath
+
+local lastJumpTime = 0
+local lastPosition = npcRoot.Position
+local lastMovementCheck = os.clock()
+local stuckTime = 0
+
+local ladderMode = false
+local ladderApproaching = false
+local currentLadder = nil
+local ladderTargetHeight = nil
+local lastLadderSearch = 0
+local lastLadderPath = 0
+
+local function TryJump()
+	if os.clock() - lastJumpTime < 0.65 then
+		return false
+	end
+
+	if npcHumanoid.FloorMaterial == Enum.Material.Air then
+		return false
+	end
+
+	lastJumpTime = os.clock()
+	npcHumanoid.Jump = true
+
+	return true
+end
+
+local function StopLadder()
+	ladderMode = false
+	ladderApproaching = false
+	currentLadder = nil
+	ladderTargetHeight = nil
+
+	if simplePath and simplePath._status == SimplePath.StatusType.Active then
+		simplePath:Stop()
+	end
+end
+
+local function StartLadder(ladder, targetPosition)
+	if not ladder or not ladder.Parent then
+		return false
+	end
+
+	currentLadder = ladder
+	ladderTargetHeight = targetPosition.Y
+	ladderMode = true
+	ladderApproaching = true
+
+	if simplePath and simplePath._status == SimplePath.StatusType.Active then
+		simplePath:Stop()
+	end
+
+	return true
+end
+
+local function UpdateLadder()
+	if not ladderMode or not currentLadder or not currentLadder.Parent then
+		StopLadder()
+		return false
+	end
+
+	local targetHRP = character:FindFirstChild("HumanoidRootPart")
+
+	if not targetHRP then
+		StopLadder()
+		return false
+	end
+
+	local ladderPosition = currentLadder.Position
+
+	local horizontalDistance = Vector3.new(
+		ladderPosition.X - npcRoot.Position.X,
+		0,
+		ladderPosition.Z - npcRoot.Position.Z
+	).Magnitude
+
+	local targetStillAbove =
+		targetHRP.Position.Y > npcRoot.Position.Y + 5
+
+	if not targetStillAbove then
+		StopLadder()
+		return false
+	end
+
+	if ladderApproaching then
+		local approachPosition =
+			GetLadderApproachPosition(
+				currentLadder,
+				targetHRP.Position
+			)
+
+		if os.clock() - lastLadderPath >= 0.4 then
+			lastLadderPath = os.clock()
+
+			if horizontalDistance <= 6 then
+				ladderApproaching = false
+
+				if simplePath then
+					simplePath:Stop()
+				end
+
+				npcHumanoid:MoveTo(ladderPosition)
+
+				return true
+			end
+
+			if simplePath._status ~= SimplePath.StatusType.Active then
+				simplePath:Run(approachPosition)
+			end
+		end
+
+		if horizontalDistance <= 5 then
+			ladderApproaching = false
+
+			if simplePath then
+				simplePath:Stop()
+			end
+
+			npcHumanoid:MoveTo(ladderPosition)
+		end
+
+		return true
+	end
+
+	if horizontalDistance > 6 then
+		ladderApproaching = true
+		return true
+	end
+
+	local topY =
+		currentLadder.Position.Y +
+		currentLadder.Size.Y * 0.5
+
+	if npcRoot.Position.Y >= math.min(
+		ladderTargetHeight - 2,
+		topY - 1
+	) then
+		StopLadder()
+		return false
+	end
+
+	npcHumanoid:MoveTo(
+		GetLadderClimbPosition(currentLadder)
+	)
+
+	if npcHumanoid:GetState() ~= Enum.HumanoidStateType.Climbing then
+		npcHumanoid:ChangeState(Enum.HumanoidStateType.Climbing)
+	end
+
+	return true
+end
+
+local function startChasing()
+	if chaseThread then
+		task.cancel(chaseThread)
+		chaseThread = nil
+	end
+
+	if simplePath then
+		simplePath:Stop()
+		simplePath = nil
+	end
+
+	simplePath = SimplePath.new(rig)
+
+	chaseThread = task.spawn(function()
+		while rig.Parent and character.Parent and npcRoot and npcHumanoid do
+			local targetHRP = character:FindFirstChild("HumanoidRootPart")
+
+			if targetHRP then
+				local targetPosition = targetHRP.Position
+
+				local distance =
+					(targetPosition - npcRoot.Position).Magnitude
+
+				local verticalDifference =
+					targetPosition.Y - npcRoot.Position.Y
+
+				if ladderMode then
+					if UpdateLadder() then
+						task.wait(0.03)
+						continue
+					end
+				end
+
+				if verticalDifference >= 7 and not ladderMode then
+					if os.clock() - lastLadderSearch >= 0.5 then
+						lastLadderSearch = os.clock()
+
+						local ladder =
+							FindUsefulLadder(targetPosition)
+
+						if ladder then
+							StartLadder(
+								ladder,
+								targetPosition
+							)
+
+							task.wait(0.03)
+							continue
+						end
+					end
+				end
+
+				if os.clock() - lastMovementCheck >= 0.35 then
+					local currentPosition = npcRoot.Position
+
+					local movedDistance =
+						(currentPosition - lastPosition).Magnitude
+
+					if distance > 7 and movedDistance < 0.35 then
+						stuckTime += 0.35
+					else
+						stuckTime = 0
+					end
+
+					lastPosition = currentPosition
+					lastMovementCheck = os.clock()
+				end
+
+				if ShouldJump() then
+					TryJump()
+					npcHumanoid:MoveTo(targetPosition)
+				end
+
+				if stuckTime >= 0.7 then
+					if verticalDifference >= 7 then
+						local ladder =
+							FindUsefulLadder(targetPosition)
+
+						if ladder then
+							StartLadder(
+								ladder,
+								targetPosition
+							)
+
+							stuckTime = 0
+							task.wait(0.03)
+							continue
+						end
+					end
+
+					if verticalDifference < 7 then
+						if TryJump() then
+							npcHumanoid:MoveTo(targetPosition)
+						end
+					end
+
+					stuckTime = 0
+				end
+
+				local blocked =
+					IsPathBlocked(
+						npcRoot.Position,
+						targetPosition
+					)
+
+				if blocked then
+					if simplePath._status ~= SimplePath.StatusType.Active then
+						simplePath:Run(targetPosition)
+					end
+				else
+					if simplePath._status == SimplePath.StatusType.Active then
+						simplePath:Stop()
+					end
+
+					npcHumanoid:MoveTo(targetPosition)
+				end
+			end
+
+			task.wait(0.03)
+		end
+
+		if simplePath then
+			simplePath:Stop()
+			simplePath = nil
 		end
 	end)
 end
 
 if emerge and head then
 	cam.CameraType = Enum.CameraType.Scriptable
+
 	local camConn
+
 	camConn = RunService.RenderStepped:Connect(function()
-		cam.CFrame = CFrame.new(head.Position + head.CFrame.LookVector * 6, head.Position)
+		if head and head.Parent then
+			cam.CFrame = CFrame.new(
+				head.Position + head.CFrame.LookVector * 6,
+				head.Position
+			)
+		end
 	end)
 
-	local stopAnim = playKeyframes(rig, emerge, false, function()
+	local emergeAnim = playAnimation(rig, emerge, false)
+
+	local function finishEmergence()
 		cam.CameraType = oldType
 		cam.CameraSubject = oldSubject
-		if camConn then camConn:Disconnect() end
-		if runAnim then playKeyframes(rig, runAnim, true) end
+
+		if camConn then
+			camConn:Disconnect()
+			camConn = nil
+		end
+
+		if runAnim then
+			playAnimation(rig, runAnim, true)
+		end
+
 		startChasing()
-	end)
+	end
+
+	if emergeAnim then
+		task.delay(emergeAnim.Length, function()
+			if rig.Parent then
+				finishEmergence()
+			end
+		end)
+	else
+		finishEmergence()
+	end
 else
+	if runAnim then
+		playAnimation(rig, runAnim, true)
+	end
+
 	startChasing()
 end
 
-local currentStopper
-
 humanoid.Died:Connect(function()
-	if rig and rig.Parent then rig:Destroy() end
-	if sound and sound.Parent then sound:Destroy() end
+	if chaseThread then
+		task.cancel(chaseThread)
+		chaseThread = nil
+	end
+
+	if simplePath then
+		simplePath:Stop()
+		simplePath = nil
+	end
+
+	if currentStopper then
+		currentStopper()
+		currentStopper = nil
+	end
+
+	if rig and rig.Parent then
+		rig:Destroy()
+	end
+
+	if sound and sound.Parent then
+		sound:Destroy()
+	end
 end)
