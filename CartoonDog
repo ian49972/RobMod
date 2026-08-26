@@ -1,0 +1,653 @@
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+loadstring(game:HttpGet("https://raw.githubusercontent.com/ian49972/Animator/refs/heads/main/RobAnimator"))()
+
+local player = Players.LocalPlayer
+
+local asset = game:GetObjects(getcustomasset("RModNPCs.rbxmx"))[1]
+asset.Name = "RModNPCs"
+asset.Parent = ReplicatedStorage
+
+local template = asset:FindFirstChild("CDog", true)
+
+if not template then
+	return
+end
+
+local scannedModels = {}
+
+for _, object in ipairs(Workspace:GetDescendants()) do
+	if object:IsA("Model") then
+		scannedModels[object] = true
+	end
+end
+
+Workspace.DescendantAdded:Connect(function(object)
+	if object:IsA("Model") then
+		scannedModels[object] = true
+	end
+end)
+
+Workspace.DescendantRemoving:Connect(function(object)
+	if object:IsA("Model") then
+		scannedModels[object] = nil
+	end
+end)
+
+local rig
+local humanoid
+local root
+local values
+
+local currentAnimation
+local animationState = ""
+
+local aiThread
+local targetHumanoid
+local attackPlaying = false
+local lastAttack = 0
+
+local targetPath
+local targetWaypoints
+local targetWaypointIndex = 0
+local targetPathTime = 0
+local targetPathDestination
+local targetPathFailed = false
+
+local function playAnim(name, looped)
+	if animationState == name and currentAnimation and currentAnimation.IsPlaying then
+		return
+	end
+
+	local animations = rig and rig:FindFirstChild("Animations", true)
+	local sequence = animations and animations:FindFirstChild(name)
+
+	if not sequence then
+		return
+	end
+
+	if currentAnimation then
+		pcall(function()
+			currentAnimation:Stop()
+		end)
+	end
+
+	currentAnimation = PlayKeyframeSequence(rig, sequence, 1)
+	animationState = name
+
+	if currentAnimation and not looped then
+		local thisAnimation = currentAnimation
+
+		task.delay(currentAnimation.Length, function()
+			if currentAnimation == thisAnimation then
+				pcall(function()
+					thisAnimation:Stop()
+				end)
+
+				currentAnimation = nil
+				animationState = ""
+			end
+		end)
+	end
+end
+
+local function getList(value)
+	local result = {}
+
+	for name in string.gmatch(value or "", "([^,]+)") do
+		name = name:gsub("^%s+", ""):gsub("%s+$", "")
+
+		if name ~= "" then
+			result[name] = true
+		end
+	end
+
+	return result
+end
+
+local function clearTargetPath()
+	targetPath = nil
+	targetWaypoints = nil
+	targetWaypointIndex = 0
+	targetPathDestination = nil
+	targetPathFailed = false
+	targetPathTime = 0
+end
+
+local function computePath(destination)
+	local path = PathfindingService:CreatePath({
+		AgentRadius = 2,
+		AgentHeight = 5,
+		AgentCanJump = true,
+		AgentCanClimb = true,
+		WaypointSpacing = 3
+	})
+
+	local success = pcall(function()
+		path:ComputeAsync(root.Position, destination)
+	end)
+
+	if not success or path.Status ~= Enum.PathStatus.Success then
+		return nil
+	end
+
+	local waypoints = path:GetWaypoints()
+
+	if #waypoints < 2 then
+		return nil
+	end
+
+	return path, waypoints
+end
+
+local function isPathBlocked(startPosition, endPosition, ignoreTarget)
+	local difference = endPosition - startPosition
+
+	if difference.Magnitude <= 0.1 then
+		return false
+	end
+
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = {rig, ignoreTarget}
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local result = Workspace:Raycast(
+		startPosition + Vector3.new(0, 2, 0),
+		difference.Unit * math.min(difference.Magnitude + 3, 80),
+		params
+	)
+
+	return result ~= nil
+end
+
+local function getTargets()
+	local targets = {}
+	local character = player.Character
+
+	local enemies = getList(values.Enemies.Value)
+	local allies = getList(values.Allies.Value)
+
+	if character then
+		local playerHumanoid = character:FindFirstChildOfClass("Humanoid")
+		local playerRoot = character:FindFirstChild("HumanoidRootPart")
+
+		if playerHumanoid and playerRoot and playerHumanoid.Health > 0 then
+			if not allies[character.Name] then
+				table.insert(targets, {
+					Model = character,
+					Humanoid = playerHumanoid,
+					Root = playerRoot
+				})
+			end
+		end
+	end
+
+	for model in pairs(scannedModels) do
+		if model
+			and model.Parent
+			and model ~= rig
+			and model ~= character then
+
+			local modelHumanoid = model:FindFirstChildOfClass("Humanoid")
+			local modelRoot =
+				model:FindFirstChild("HumanoidRootPart")
+				or model:FindFirstChild("RootPart")
+
+			if modelHumanoid
+				and modelRoot
+				and modelHumanoid.Health > 0
+				and enemies[model.Name]
+				and not allies[model.Name] then
+
+				table.insert(targets, {
+					Model = model,
+					Humanoid = modelHumanoid,
+					Root = modelRoot
+				})
+			end
+		end
+	end
+
+	return targets
+end
+
+local function moveToTarget(targetRoot, targetModel, speed, animationName)
+	humanoid.WalkSpeed = speed
+
+	if not attackPlaying then
+		playAnim(animationName, true)
+	end
+
+	local destination = targetRoot.Position
+
+	if not isPathBlocked(root.Position, destination, targetModel) then
+		clearTargetPath()
+		humanoid:MoveTo(destination)
+		return
+	end
+
+	local now = os.clock()
+
+	if not targetWaypoints
+		or targetWaypointIndex > #targetWaypoints
+		or targetPathFailed
+		or now - targetPathTime >= 1
+		or not targetPathDestination
+		or (targetPathDestination - destination).Magnitude >= 8 then
+
+		local newPath, newWaypoints = computePath(destination)
+
+		targetPathTime = now
+		targetPathDestination = destination
+		targetPathFailed = newWaypoints == nil
+
+		if newWaypoints then
+			targetPath = newPath
+			targetWaypoints = newWaypoints
+			targetWaypointIndex = 2
+		else
+			targetPath = nil
+			targetWaypoints = nil
+			targetWaypointIndex = 0
+		end
+	end
+
+	if targetWaypoints and targetWaypointIndex <= #targetWaypoints then
+		local waypoint = targetWaypoints[targetWaypointIndex]
+
+		if waypoint.Action == Enum.PathWaypointAction.Jump then
+			humanoid.Jump = true
+		end
+
+		humanoid:MoveTo(waypoint.Position)
+
+		if (root.Position - waypoint.Position).Magnitude <= 3 then
+			targetWaypointIndex += 1
+		end
+	else
+		humanoid:MoveTo(destination)
+	end
+end
+
+local function createNPC()
+	rig = template:Clone()
+	rig.Parent = Workspace
+
+	values = Instance.new("Folder")
+	values.Name = "Values"
+	values.Parent = rig
+
+	local spottedDistance = Instance.new("NumberValue")
+	spottedDistance.Name = "SpottedDistance"
+	spottedDistance.Value = 100
+	spottedDistance.Parent = values
+
+	local walkSpeed = Instance.new("NumberValue")
+	walkSpeed.Name = "WalkSpeed"
+	walkSpeed.Value = 16
+	walkSpeed.Parent = values
+
+	local runSpeed = Instance.new("NumberValue")
+	runSpeed.Name = "RunSpeed"
+	runSpeed.Value = 24
+	runSpeed.Parent = values
+
+	local disableAI = Instance.new("BoolValue")
+	disableAI.Name = "DisableAI"
+	disableAI.Value = false
+	disableAI.Parent = values
+
+	local enemies = Instance.new("StringValue")
+	enemies.Name = "Enemies"
+	enemies.Value = ""
+	enemies.Parent = values
+
+	local allies = Instance.new("StringValue")
+	allies.Name = "Allies"
+	allies.Value = ""
+	allies.Parent = values
+
+	root =
+		rig:FindFirstChild("RootPart", true)
+		or rig:FindFirstChild("HumanoidRootPart", true)
+		or rig:FindFirstChildWhichIsA("BasePart", true)
+
+	if not root then
+		rig:Destroy()
+		rig = nil
+		return
+	end
+
+	rig.PrimaryPart = root
+
+	humanoid = rig:FindFirstChildOfClass("Humanoid")
+
+	if not humanoid then
+		humanoid = Instance.new("Humanoid")
+		humanoid.Parent = rig
+	end
+
+	humanoid.HipHeight = 0
+	humanoid.WalkSpeed = walkSpeed.Value
+
+	for _, object in ipairs(rig:GetDescendants()) do
+		if object:IsA("BasePart") then
+			object.Anchored = false
+		end
+
+		if object:IsA("Motor6D") and object.Parent:IsA("MeshPart") then
+			object.Part0 = root
+			object.Part1 = object.Parent
+		end
+	end
+
+	local humanoidRootPart = rig:FindFirstChild("HumanoidRootPart", true)
+
+	if humanoidRootPart and humanoidRootPart ~= root then
+		local oldWeld = root:FindFirstChild("RootHumanoidWeld")
+
+		if oldWeld then
+			oldWeld:Destroy()
+		end
+
+		local weld = Instance.new("ManualWeld")
+		weld.Name = "RootHumanoidWeld"
+		weld.Part0 = root
+		weld.Part1 = humanoidRootPart
+		weld.Parent = root
+	end
+
+	local theme = Instance.new("Sound")
+	theme.Name = "CDogTheme"
+	theme.SoundId = getcustomasset("CDogTheme.mp3")
+	theme.Volume = 1
+	theme.Looped = true
+	theme.Parent = root
+	theme:Play()
+
+	local character = player.Character
+	local playerRoot = character and character:FindFirstChild("HumanoidRootPart")
+
+	if playerRoot then
+		rig:PivotTo(
+			playerRoot.CFrame *
+			CFrame.new(
+				math.random(-15, 15),
+				0,
+				math.random(12, 25)
+			)
+		)
+	end
+
+	clearTargetPath()
+	playAnim("Idle", true)
+
+	humanoid.Died:Connect(function()
+		disableAI.Value = true
+		targetHumanoid = nil
+		attackPlaying = false
+
+		if aiThread then
+			task.cancel(aiThread)
+			aiThread = nil
+		end
+
+		if currentAnimation then
+			pcall(function()
+				currentAnimation:Stop()
+			end)
+
+			currentAnimation = nil
+			animationState = ""
+		end
+
+		humanoid.WalkSpeed = 0
+		humanoid:MoveTo(root.Position)
+
+		task.wait(3)
+
+		if rig and rig.Parent then
+			rig:Destroy()
+			rig = nil
+		end
+	end)
+
+	aiThread = task.spawn(function()
+		local wanderWaypoints
+		local wanderIndex = 0
+		local wanderWaiting = false
+		local nextWanderTime = 0
+
+		while rig
+			and rig.Parent
+			and humanoid
+			and humanoid.Health > 0 do
+
+			if humanoid.Health <= 0 then
+				disableAI.Value = true
+				break
+			end
+
+			if disableAI.Value then
+				targetHumanoid = nil
+				wanderWaypoints = nil
+				wanderIndex = 0
+				wanderWaiting = false
+
+				clearTargetPath()
+
+				humanoid.WalkSpeed = 0
+				humanoid:MoveTo(root.Position)
+
+				if not attackPlaying then
+					playAnim("Idle", true)
+				end
+
+				task.wait(0.05)
+				continue
+			end
+
+			local targets = getTargets()
+			local closestTarget
+			local closestDistance = math.huge
+
+			for _, target in ipairs(targets) do
+				if target.Root
+					and target.Humanoid
+					and target.Humanoid.Health > 0 then
+
+					local alliesList = getList(values.Allies.Value)
+
+					if not alliesList[target.Model.Name] then
+						local distance =
+							(target.Root.Position - root.Position).Magnitude
+
+						if distance <= values.SpottedDistance.Value
+							and distance < closestDistance then
+
+							closestDistance = distance
+							closestTarget = target
+						end
+					end
+				end
+			end
+
+			if closestTarget then
+				targetHumanoid = closestTarget.Humanoid
+
+				wanderWaypoints = nil
+				wanderIndex = 0
+				wanderWaiting = false
+
+				local targetRoot = closestTarget.Root
+				local targetModel = closestTarget.Model
+
+				local alliesList = getList(values.Allies.Value)
+
+				if alliesList[targetModel.Name] then
+					targetHumanoid = nil
+					clearTargetPath()
+					task.wait(0.05)
+					continue
+				end
+
+				local distance =
+					(targetRoot.Position - root.Position).Magnitude
+
+				if distance <= 5 then
+					clearTargetPath()
+
+					humanoid.WalkSpeed = 0
+					humanoid:MoveTo(root.Position)
+
+					if not attackPlaying and os.clock() - lastAttack >= 2 then
+						attackPlaying = true
+						lastAttack = os.clock()
+
+						playAnim("Attack", false)
+
+						if targetHumanoid
+							and targetHumanoid.Health > 0 then
+
+							targetHumanoid:TakeDamage(50)
+
+							local hitSound = Instance.new("Sound")
+							hitSound.Name = "CDogHit"
+							hitSound.SoundId = "rbxassetid://115144773187007"
+							hitSound.Volume = 1
+							hitSound.Parent = root
+							hitSound:Play()
+
+							task.delay(3, function()
+								if hitSound and hitSound.Parent then
+									hitSound:Destroy()
+								end
+							end)
+						end
+
+						task.delay(0.4, function()
+							attackPlaying = false
+						end)
+					end
+
+				elseif distance <= 50 then
+					moveToTarget(
+						targetRoot,
+						targetModel,
+						values.RunSpeed.Value,
+						"Run"
+					)
+
+				else
+					moveToTarget(
+						targetRoot,
+						targetModel,
+						values.WalkSpeed.Value,
+						"Walk"
+					)
+				end
+
+			else
+				targetHumanoid = nil
+				attackPlaying = false
+				clearTargetPath()
+
+				if not wanderWaypoints and not wanderWaiting then
+					local destination =
+						root.Position +
+						Vector3.new(
+							math.random(-60, 60),
+							0,
+							math.random(-60, 60)
+						)
+
+					local rayParams = RaycastParams.new()
+					rayParams.FilterDescendantsInstances = {rig}
+					rayParams.FilterType = Enum.RaycastFilterType.Exclude
+					rayParams.IgnoreWater = true
+
+					local ground = Workspace:Raycast(
+						destination + Vector3.new(0, 80, 0),
+						Vector3.new(0, -160, 0),
+						rayParams
+					)
+
+					if ground then
+						destination =
+							ground.Position +
+							Vector3.new(0, 2, 0)
+					end
+
+					local _, pathWaypoints = computePath(destination)
+
+					if pathWaypoints then
+						wanderWaypoints = pathWaypoints
+						wanderIndex = 2
+						wanderWaiting = false
+
+						humanoid.WalkSpeed = values.WalkSpeed.Value
+						playAnim("Walk", true)
+
+						local waypoint = wanderWaypoints[wanderIndex]
+
+						if waypoint.Action == Enum.PathWaypointAction.Jump then
+							humanoid.Jump = true
+						end
+
+						humanoid:MoveTo(waypoint.Position)
+					else
+						wanderWaiting = true
+						nextWanderTime = os.clock() + math.random(2, 5)
+
+						humanoid.WalkSpeed = 0
+						humanoid:MoveTo(root.Position)
+						playAnim("Idle", true)
+					end
+
+				elseif wanderWaypoints then
+					local waypoint = wanderWaypoints[wanderIndex]
+
+					if waypoint and (root.Position - waypoint.Position).Magnitude <= 3 then
+						wanderIndex += 1
+
+						if wanderIndex <= #wanderWaypoints then
+							waypoint = wanderWaypoints[wanderIndex]
+
+							if waypoint.Action == Enum.PathWaypointAction.Jump then
+								humanoid.Jump = true
+							end
+
+							humanoid:MoveTo(waypoint.Position)
+						else
+							wanderWaypoints = nil
+							wanderIndex = 0
+							wanderWaiting = true
+							nextWanderTime = os.clock() + math.random(2, 5)
+
+							humanoid.WalkSpeed = 0
+							humanoid:MoveTo(root.Position)
+							playAnim("Idle", true)
+						end
+					end
+
+				elseif wanderWaiting then
+					humanoid.WalkSpeed = 0
+					humanoid:MoveTo(root.Position)
+					playAnim("Idle", true)
+
+					if os.clock() >= nextWanderTime then
+						wanderWaiting = false
+					end
+				end
+			end
+
+			task.wait(0.05)
+		end
+	end)
+end
+
+createNPC()
