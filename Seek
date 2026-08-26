@@ -154,7 +154,7 @@ local function IsPathBlocked(startPos, endPos)
 	end
 
 	local direction = difference.Unit
-	local distance = difference.Magnitude + 4
+	local distance = math.min(difference.Magnitude + 4, 80)
 
 	local params = RaycastParams.new()
 	params.FilterDescendantsInstances = {rig}
@@ -238,6 +238,57 @@ local function IsLadder(part)
 	return false
 end
 
+local ladderCache = {}
+local ladderCacheLookup = {}
+
+local function AddLadder(object)
+	if not object or not object.Parent then
+		return
+	end
+
+	if not IsLadder(object) then
+		return
+	end
+
+	if ladderCacheLookup[object] then
+		return
+	end
+
+	ladderCacheLookup[object] = true
+	table.insert(ladderCache, object)
+end
+
+local function RemoveLadder(object)
+	if not ladderCacheLookup[object] then
+		return
+	end
+
+	ladderCacheLookup[object] = nil
+
+	for i = #ladderCache, 1, -1 do
+		if ladderCache[i] == object then
+			table.remove(ladderCache, i)
+			break
+		end
+	end
+end
+
+for _, object in ipairs(Workspace:GetDescendants()) do
+	if IsLadder(object) then
+		AddLadder(object)
+	end
+end
+
+Workspace.DescendantAdded:Connect(function(object)
+	if IsLadder(object) then
+		AddLadder(object)
+	end
+end)
+
+Workspace.DescendantRemoving:Connect(function(object)
+	RemoveLadder(object)
+end)
+
 local function GetLadderApproachPosition(ladder, targetPosition)
 	local cf = ladder.CFrame
 	local size = ladder.Size
@@ -301,25 +352,37 @@ local function FindUsefulLadder(targetPosition)
 	local bestLadder = nil
 	local bestScore = math.huge
 
-	for _, object in ipairs(Workspace:GetDescendants()) do
-		if IsLadder(object) and object:IsDescendantOf(Workspace) then
-			local ladderTop = object.Position.Y + object.Size.Y * 0.5
-			local ladderBottom = object.Position.Y - object.Size.Y * 0.5
+	for i = #ladderCache, 1, -1 do
+		local ladder = ladderCache[i]
 
-			local reachesTarget = ladderTop >= targetPosition.Y - 5
-			local reachesNpc = ladderBottom <= npcRoot.Position.Y + 8
+		if not ladder or not ladder.Parent then
+			RemoveLadder(ladder)
+		else
+			local ladderTop =
+				ladder.Position.Y +
+				ladder.Size.Y * 0.5
+
+			local ladderBottom =
+				ladder.Position.Y -
+				ladder.Size.Y * 0.5
+
+			local reachesTarget =
+				ladderTop >= targetPosition.Y - 5
+
+			local reachesNpc =
+				ladderBottom <= npcRoot.Position.Y + 8
 
 			if reachesTarget and reachesNpc then
 				local horizontalToNpc = Vector3.new(
-					object.Position.X - npcRoot.Position.X,
+					ladder.Position.X - npcRoot.Position.X,
 					0,
-					object.Position.Z - npcRoot.Position.Z
+					ladder.Position.Z - npcRoot.Position.Z
 				).Magnitude
 
 				local horizontalToTarget = Vector3.new(
-					object.Position.X - targetPosition.X,
+					ladder.Position.X - targetPosition.X,
 					0,
-					object.Position.Z - targetPosition.Z
+					ladder.Position.Z - targetPosition.Z
 				).Magnitude
 
 				if horizontalToNpc <= 150 then
@@ -329,7 +392,7 @@ local function FindUsefulLadder(targetPosition)
 
 					if score < bestScore then
 						bestScore = score
-						bestLadder = object
+						bestLadder = ladder
 					end
 				end
 			end
@@ -357,7 +420,7 @@ SimplePath.ErrorType = {
 function SimplePath.new(agent)
 	local self = setmetatable({
 		_settings = {
-			TIME_VARIANCE = 0.07,
+			TIME_VARIANCE = 0.12,
 			COMPARISON_CHECKS = 1,
 			JUMP_WHEN_STUCK = true
 		},
@@ -409,12 +472,13 @@ function SimplePath:Run(target)
 		return false
 	end
 
-	if os.clock() - self._t <= self._settings.TIME_VARIANCE then
-		self._events.Error:Fire(SimplePath.ErrorType.LimitReached)
+	local now = os.clock()
+
+	if now - self._t <= self._settings.TIME_VARIANCE then
 		return false
 	end
 
-	self._t = os.clock()
+	self._t = now
 
 	local targetPosition =
 		typeof(target) == "Vector3"
@@ -468,6 +532,7 @@ function SimplePath:Run(target)
 				self._agent,
 				waypoint
 			)
+
 		elseif reached then
 			if self._moveConnection then
 				self._moveConnection:Disconnect()
@@ -518,8 +583,14 @@ local ladderMode = false
 local ladderApproaching = false
 local currentLadder = nil
 local ladderTargetHeight = nil
+
 local lastLadderSearch = 0
 local lastLadderPath = 0
+local lastNoLadderTime = 0
+
+local NO_LADDER_COOLDOWN = 2
+local LADDER_SEARCH_INTERVAL = 0.75
+local LADDER_PATH_INTERVAL = 0.6
 
 local function TryJump()
 	if os.clock() - lastJumpTime < 0.65 then
@@ -541,6 +612,7 @@ local function StopLadder()
 	ladderApproaching = false
 	currentLadder = nil
 	ladderTargetHeight = nil
+	lastLadderPath = 0
 
 	if simplePath and simplePath._status == SimplePath.StatusType.Active then
 		simplePath:Stop()
@@ -600,27 +672,7 @@ local function UpdateLadder()
 				targetHRP.Position
 			)
 
-		if os.clock() - lastLadderPath >= 0.4 then
-			lastLadderPath = os.clock()
-
-			if horizontalDistance <= 6 then
-				ladderApproaching = false
-
-				if simplePath then
-					simplePath:Stop()
-				end
-
-				npcHumanoid:MoveTo(ladderPosition)
-
-				return true
-			end
-
-			if simplePath._status ~= SimplePath.StatusType.Active then
-				simplePath:Run(approachPosition)
-			end
-		end
-
-		if horizontalDistance <= 5 then
+		if horizontalDistance <= 6 then
 			ladderApproaching = false
 
 			if simplePath then
@@ -628,6 +680,16 @@ local function UpdateLadder()
 			end
 
 			npcHumanoid:MoveTo(ladderPosition)
+
+			return true
+		end
+
+		if os.clock() - lastLadderPath >= LADDER_PATH_INTERVAL then
+			lastLadderPath = os.clock()
+
+			if simplePath._status ~= SimplePath.StatusType.Active then
+				simplePath:Run(approachPosition)
+			end
 		end
 
 		return true
@@ -689,38 +751,46 @@ local function startChasing()
 
 				if ladderMode then
 					if UpdateLadder() then
-						task.wait(0.03)
+						task.wait(0.05)
 						continue
 					end
 				end
 
 				if verticalDifference >= 7 and not ladderMode then
-					if os.clock() - lastLadderSearch >= 0.5 then
-						lastLadderSearch = os.clock()
+					local now = os.clock()
 
-						local ladder =
-							FindUsefulLadder(targetPosition)
+					if now - lastNoLadderTime >= NO_LADDER_COOLDOWN then
+						if now - lastLadderSearch >= LADDER_SEARCH_INTERVAL then
+							lastLadderSearch = now
 
-						if ladder then
-							StartLadder(
-								ladder,
-								targetPosition
-							)
+							local ladder =
+								FindUsefulLadder(targetPosition)
 
-							task.wait(0.03)
-							continue
+							if ladder then
+								StartLadder(
+									ladder,
+									targetPosition
+								)
+
+								task.wait(0.05)
+								continue
+							else
+								lastNoLadderTime = now
+							end
 						end
 					end
+				else
+					lastNoLadderTime = 0
 				end
 
-				if os.clock() - lastMovementCheck >= 0.35 then
+				if os.clock() - lastMovementCheck >= 0.4 then
 					local currentPosition = npcRoot.Position
 
 					local movedDistance =
 						(currentPosition - lastPosition).Magnitude
 
 					if distance > 7 and movedDistance < 0.35 then
-						stuckTime += 0.35
+						stuckTime += 0.4
 					else
 						stuckTime = 0
 					end
@@ -729,35 +799,19 @@ local function startChasing()
 					lastMovementCheck = os.clock()
 				end
 
-				if ShouldJump() then
-					TryJump()
-					npcHumanoid:MoveTo(targetPosition)
-				end
-
-				if stuckTime >= 0.7 then
-					if verticalDifference >= 7 then
-						local ladder =
-							FindUsefulLadder(targetPosition)
-
-						if ladder then
-							StartLadder(
-								ladder,
-								targetPosition
-							)
-
-							stuckTime = 0
-							task.wait(0.03)
-							continue
-						end
+				if verticalDifference < 7 then
+					if ShouldJump() then
+						TryJump()
+						npcHumanoid:MoveTo(targetPosition)
 					end
 
-					if verticalDifference < 7 then
+					if stuckTime >= 0.8 then
 						if TryJump() then
 							npcHumanoid:MoveTo(targetPosition)
 						end
-					end
 
-					stuckTime = 0
+						stuckTime = 0
+					end
 				end
 
 				local blocked =
@@ -779,7 +833,7 @@ local function startChasing()
 				end
 			end
 
-			task.wait(0.03)
+			task.wait(0.05)
 		end
 
 		if simplePath then
